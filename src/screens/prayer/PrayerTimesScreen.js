@@ -9,8 +9,9 @@ import { spacing, typography, radii } from '../../constants/theme';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   getPrayerTimes, getNextPrayer, PRAYER_NAMES_RU, formatTime, METHODS, PRAYER_STORAGE, MECCA_COORDS,
+  getPrayerOffsets, setPrayerOffsets, OFFSET_KEYS, OFFSET_LIMIT,
 } from '../../services/prayerService';
-import { schedulePrayerReminders, requestPermissions } from '../../services/notificationService';
+import { rescheduleAll } from '../../services/notificationScheduler';
 import { useTheme } from '../../store/themeStore';
 import { findCity } from '../../data/cities';
 import CityPickerModal from '../../components/CityPickerModal';
@@ -30,7 +31,9 @@ export default function PrayerTimesScreen({ navigation }) {
   const [madhab, setMadhab] = useState('Shafi');
   const [times, setTimes] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [notifEnabled, setNotifEnabled] = useState(false);
+  // Поправки времени (минуты) — под расписание местной мечети
+  const [offsets, setOffsets] = useState(getPrayerOffsets());
+  const [offsetsOpen, setOffsetsOpen] = useState(false);
 
   // Часовой пояс для отображения: у ручного города — его пояс, у GPS — пояс устройства
   const tz = mode === 'manual' ? manualCity?.tz : undefined;
@@ -158,26 +161,28 @@ export default function PrayerTimesScreen({ navigation }) {
     } finally {
       setLoading(false);
     }
+  }, [coords, method, madhab, offsets]);
+
+  // Город / метод / мазхаб изменились — уведомления о намазах пересчитываем
+  // (с задержкой: GPS и сохранение настроек приходят несколькими обновлениями подряд)
+  useEffect(() => {
+    if (!coords || Platform.OS === 'web') return undefined;
+    const t = setTimeout(() => { rescheduleAll().catch(() => {}); }, 1500);
+    return () => clearTimeout(t);
   }, [coords, method, madhab]);
 
-  const enableNotifications = async () => {
-    const granted = await requestPermissions();
-    if (!granted) {
-      notify('Уведомления', 'Разрешите уведомления в настройках устройства.');
-      return;
-    }
-    if (times) {
-      await schedulePrayerReminders({
-        fajr: times.fajr,
-        dhuhr: times.dhuhr,
-        asr: times.asr,
-        maghrib: times.maghrib,
-        isha: times.isha,
-      });
-      setNotifEnabled(true);
-      notify('Готово', 'Напоминания о намазах включены на сегодня.');
-    }
+  // Меняем поправку на ±1 минуту; уведомления перепланируем с новым временем
+  const changeOffset = async (key, delta) => {
+    const next = await setPrayerOffsets({ ...offsets, [key]: (offsets[key] || 0) + delta });
+    setOffsets(next);
+    rescheduleAll().catch(() => {});
   };
+  const resetOffsets = async () => {
+    const next = await setPrayerOffsets({});
+    setOffsets(next);
+    rescheduleAll().catch(() => {});
+  };
+  const hasOffsets = OFFSET_KEYS.some((k) => offsets[k]);
 
   // Следующий намаз без восхода; после иши — завтрашний фаджр (как в виджете на главной)
   let next = null;
@@ -280,11 +285,65 @@ export default function PrayerTimesScreen({ navigation }) {
               ))}
             </View>
 
+            {/* Поправки времени под расписание местной мечети */}
+            <Card style={{ marginBottom: spacing.lg }}>
+              <TouchableOpacity
+                onPress={() => setOffsetsOpen((v) => !v)}
+                style={styles.offsetsHead}
+                accessibilityRole="button"
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.offsetsTitle}>Корректировка времени</Text>
+                  <Text style={styles.offsetsHint}>
+                    {hasOffsets
+                      ? 'Поправки включены — время выше уже с ними'
+                      : 'Сдвиньте время под расписание вашей мечети'}
+                  </Text>
+                </View>
+                <Icon name={offsetsOpen ? 'chevronUp' : 'chevronDown'} size={18} color={colors.textSecondary} />
+              </TouchableOpacity>
+              {offsetsOpen && (
+                <View style={{ marginTop: spacing.md }}>
+                  {OFFSET_KEYS.map((key) => {
+                    const v = offsets[key] || 0;
+                    return (
+                      <View key={key} style={styles.offsetRow}>
+                        <Text style={styles.offsetName}>{PRAYER_NAMES_RU[key]}</Text>
+                        <TouchableOpacity
+                          onPress={() => changeOffset(key, -1)}
+                          disabled={v <= -OFFSET_LIMIT}
+                          style={[styles.stepBtn, v <= -OFFSET_LIMIT && { opacity: 0.35 }]}
+                          accessibilityLabel={`${PRAYER_NAMES_RU[key]}: на минуту раньше`}
+                        >
+                          <Text style={styles.stepText}>−</Text>
+                        </TouchableOpacity>
+                        <Text style={[styles.offsetValue, v !== 0 && { color: colors.primary }]}>
+                          {v > 0 ? `+${v}` : v} мин
+                        </Text>
+                        <TouchableOpacity
+                          onPress={() => changeOffset(key, 1)}
+                          disabled={v >= OFFSET_LIMIT}
+                          style={[styles.stepBtn, v >= OFFSET_LIMIT && { opacity: 0.35 }]}
+                          accessibilityLabel={`${PRAYER_NAMES_RU[key]}: на минуту позже`}
+                        >
+                          <Text style={styles.stepText}>+</Text>
+                        </TouchableOpacity>
+                      </View>
+                    );
+                  })}
+                  {hasOffsets && (
+                    <TouchableOpacity onPress={resetOffsets} style={styles.resetBtn} accessibilityRole="button">
+                      <Text style={styles.resetText}>Сбросить поправки</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              )}
+            </Card>
+
             {Platform.OS !== 'web' && (
               <Button
-                title={notifEnabled ? 'Напоминания включены ✓' : 'Включить напоминания'}
-                onPress={enableNotifications}
-                disabled={notifEnabled}
+                title="Настроить уведомления"
+                onPress={() => navigation.navigate('NotificationSettings')}
               />
             )}
           </>
@@ -328,6 +387,20 @@ const makeStyles = (colors) => StyleSheet.create({
   nextTime: { fontSize: 36, fontWeight: '700', marginTop: spacing.sm },
 
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+
+  offsetsHead: { flexDirection: 'row', alignItems: 'center' },
+  offsetsTitle: { ...typography.h4, color: colors.textPrimary },
+  offsetsHint: { ...typography.caption, color: colors.textSecondary, marginTop: 2 },
+  offsetRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 6 },
+  offsetName: { ...typography.body, color: colors.textPrimary, flex: 1 },
+  stepBtn: {
+    width: 36, height: 36, borderRadius: radii.md, alignItems: 'center', justifyContent: 'center',
+    backgroundColor: colors.surfaceAlt,
+  },
+  stepText: { fontSize: 20, lineHeight: 24, fontWeight: '700', color: colors.textPrimary },
+  offsetValue: { ...typography.body, width: 72, textAlign: 'center', color: colors.textSecondary, fontWeight: '600' },
+  resetBtn: { alignSelf: 'flex-start', marginTop: spacing.sm, paddingVertical: 6 },
+  resetText: { ...typography.small, color: colors.primary, fontWeight: '600' },
   prayerName: { ...typography.bodyMedium, color: colors.textPrimary },
   prayerTime: { ...typography.bodyMedium, color: colors.primary, fontWeight: '700' },
 

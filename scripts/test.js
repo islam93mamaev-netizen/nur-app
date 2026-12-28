@@ -168,6 +168,19 @@ test('слоговый тренажёр: примеры собираются', (
 // ===== services/prayerService (через adhan) =====
 console.log('\nservices/prayerService.js');
 const adhan = require('adhan');
+// Простейший AsyncStorage в памяти (для поправок и т.п.)
+function makeMemoryStorage() {
+  const m = new Map();
+  return {
+    getItem: async (k) => (m.has(k) ? m.get(k) : null),
+    setItem: async (k, v) => { m.set(k, String(v)); },
+    removeItem: async (k) => { m.delete(k); },
+    multiGet: async (ks) => ks.map((k) => [k, m.has(k) ? m.get(k) : null]),
+    multiSet: async (pairs) => { for (const [k, v] of pairs) m.set(k, String(v)); },
+    _map: m,
+  };
+}
+const prayerStorage = makeMemoryStorage();
 const prayer = loadModule(
   'src/services/prayerService.js',
   {
@@ -176,8 +189,10 @@ const prayer = loadModule(
     PrayerTimes: adhan.PrayerTimes,
     Madhab: adhan.Madhab,
     HighLatitudeRule: adhan.HighLatitudeRule,
+    AsyncStorage: prayerStorage,
   },
-  ['getPrayerTimes', 'getNextPrayer', 'PRAYER_NAMES_RU', 'MECCA_COORDS', 'formatTime']
+  ['getPrayerTimes', 'getNextPrayer', 'PRAYER_NAMES_RU', 'MECCA_COORDS', 'formatTime',
+    'setPrayerOffsets', 'getPrayerOffsets', 'loadPrayerOffsets', 'loadPrayerContext', 'PRAYER_STORAGE']
 );
 
 test('времена намазов в Мекке идут по порядку', () => {
@@ -190,6 +205,140 @@ test('getNextPrayer возвращает намаз (не восход) в бу�
   assert.ok(['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'].includes(next.name), next.name);
   assert.ok(next.time > new Date(Date.now() - 60000), 'время в прошлом');
   assert.ok(prayer.PRAYER_NAMES_RU[next.name], 'нет русского названия');
+});
+
+// Асинхронные тесты собираем и прогоняем в конце (test() синхронный)
+const asyncTests = [];
+function testAsync(name, fn) { asyncTests.push([name, fn]); }
+
+testAsync('поправки времени: +5 к Зухру, −3 к Фаджру, остальные не меняются', async () => {
+  const date = new Date(2026, 0, 15);
+  await prayer.setPrayerOffsets({});
+  const base = prayer.getPrayerTimes({ ...prayer.MECCA_COORDS, date });
+  await prayer.setPrayerOffsets({ dhuhr: 5, fajr: -3 });
+  const adj = prayer.getPrayerTimes({ ...prayer.MECCA_COORDS, date });
+  const diff = (k) => Math.round((adj[k] - base[k]) / 60000);
+  assert.strictEqual(diff('dhuhr'), 5);
+  assert.strictEqual(diff('fajr'), -3);
+  assert.strictEqual(diff('asr'), 0);
+  await prayer.setPrayerOffsets({});
+});
+
+testAsync('поправки ограничены ±30 и сохраняются в хранилище', async () => {
+  const o = await prayer.setPrayerOffsets({ isha: 99, maghrib: -99, asr: 'x' });
+  assert.strictEqual(o.isha, 30);
+  assert.strictEqual(o.maghrib, -30);
+  assert.strictEqual(o.asr, 0);
+  await prayer.setPrayerOffsets({ isha: 0, maghrib: 0 });
+  // «перезапуск»: в модуле сбрасываем и читаем из хранилища
+  prayerStorage._map.set(prayer.PRAYER_STORAGE.OFFSETS, JSON.stringify({ asr: 7 }));
+  const loaded = await prayer.loadPrayerOffsets();
+  assert.strictEqual(loaded.asr, 7);
+  await prayer.setPrayerOffsets({});
+});
+
+testAsync('loadPrayerContext: без сохранённых координат — Мекка', async () => {
+  const ctx = await prayer.loadPrayerContext();
+  assert.strictEqual(ctx.latitude, prayer.MECCA_COORDS.latitude);
+  assert.strictEqual(ctx.method, 'MuslimWorldLeague');
+});
+
+// ===== services/notificationPlan (расписание уведомлений) =====
+console.log('\nservices/notificationPlan.js');
+const plan = loadModule('src/services/notificationPlan.js', {}, [
+  'buildNotificationPlan', 'mergeNotifSettings', 'routeForNotification', 'MAX_DATED', 'DEFAULT_NOTIF_SETTINGS',
+  'CHECK_BEFORE_MIN',
+]);
+const MOSCOW = { latitude: 55.7558, longitude: 37.6173 };
+const planDeps = {
+  getTimesForDate: (date) => prayer.getPrayerTimes({ ...MOSCOW, date, offsets: {} }),
+  getAyat: () => ({ ru: 'Воистину, вместе с трудностью приходит облегчение.', ref: '94:6' }),
+  getHadith: (d) => ({ id: d.getDate(), title: 'Намерения', text: 'Дела оцениваются по намерениям.' }),
+  formatTime: (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
+  prayerNames: prayer.PRAYER_NAMES_RU,
+  city: 'Москва',
+};
+const NOW = new Date(2026, 11, 29, 6, 0); // вторник, 06:00
+const ALL_ON = { prayers: { check: true } }; // «Не пропустили?» по умолчанию выключено
+
+test('всё включено: не больше лимита iOS, по времени, только будущее', () => {
+  const { dated, weekly } = plan.buildNotificationPlan({ now: NOW, settings: ALL_ON, deps: planDeps });
+  assert.ok(dated.length > 0 && dated.length <= plan.MAX_DATED, `dated=${dated.length}`);
+  assert.ok(dated.length + weekly.length <= 64, 'превышен лимит 64');
+  for (let i = 1; i < dated.length; i++) assert.ok(dated[i].date >= dated[i - 1].date, 'не по порядку');
+  assert.ok(dated.every((x) => x.date > NOW), 'есть уведомление в прошлом');
+  assert.strictEqual(new Set(dated.map((x) => x.id)).size, dated.length, 'дубли id');
+});
+
+test('по умолчанию: аят в 11:00, хадис в 13:00, Аль-Кахф в пятницу в 12:00', () => {
+  const { dated, weekly } = plan.buildNotificationPlan({ now: NOW, settings: null, deps: planDeps });
+  const ayat = dated.find((x) => x.id === 'ayat-0');
+  const had = dated.find((x) => x.id === 'hadith-0');
+  assert.strictEqual(`${ayat.date.getHours()}:${ayat.date.getMinutes()}`, '11:0');
+  assert.strictEqual(`${had.date.getHours()}:${had.date.getMinutes()}`, '13:0');
+  assert.strictEqual(had.data.type, 'hadith');
+  const k = weekly.find((x) => x.id === 'kahf-weekly');
+  assert.ok(k && k.weekday === 6 && k.hour === 12 && k.minute === 0, JSON.stringify(k));
+  assert.strictEqual(k.data.surahId, 18);
+});
+
+test('«Не пропустили?» по умолчанию выключено', () => {
+  const { dated } = plan.buildNotificationPlan({ now: NOW, settings: null, deps: planDeps });
+  assert.ok(!dated.some((x) => x.id.startsWith('check-')), 'есть check-* при настройках по умолчанию');
+  assert.ok(dated.some((x) => x.id.startsWith('prayer-')), 'намазы по умолчанию включены');
+});
+
+test('«Не пропустили?»: за 30 мин до следующего намаза, для Иши нет', () => {
+  const { dated } = plan.buildNotificationPlan({ now: NOW, settings: ALL_ON, deps: planDeps });
+  const day = new Date(NOW); day.setHours(12, 0, 0, 0);
+  const t = planDeps.getTimesForDate(day);
+  const chk = dated.find((x) => x.id === 'check-dhuhr-0');
+  assert.ok(chk, 'нет напоминания для Зухра');
+  assert.strictEqual(t.asr - chk.date, plan.CHECK_BEFORE_MIN * 60000);
+  const fajrChk = dated.find((x) => x.id === 'check-fajr-1');
+  const t1d = new Date(day); t1d.setDate(t1d.getDate() + 1);
+  assert.strictEqual(planDeps.getTimesForDate(t1d).sunrise - fajrChk.date, plan.CHECK_BEFORE_MIN * 60000);
+  assert.ok(!dated.some((x) => x.id.startsWith('check-isha')), 'для Иши не должно быть');
+  const pr = dated.find((x) => x.id === 'prayer-dhuhr-0');
+  assert.strictEqual(+pr.date, +t.dhuhr);
+  assert.ok(pr.body.includes('Москва'));
+});
+
+test('выключено → не планируется; отдельные намазы отключаются', () => {
+  const s = plan.mergeNotifSettings({
+    ayat: { enabled: false }, hadith: { enabled: false }, kahf: { enabled: false },
+    prayers: { which: { fajr: false }, check: false },
+  });
+  const { dated, weekly } = plan.buildNotificationPlan({ now: NOW, settings: s, deps: planDeps });
+  assert.strictEqual(weekly.length, 0);
+  assert.ok(!dated.some((x) => /^(ayat|hadith|check)-/.test(x.id)));
+  assert.ok(!dated.some((x) => x.id.startsWith('prayer-fajr')));
+  assert.ok(dated.some((x) => x.id.startsWith('prayer-dhuhr')));
+});
+
+test('всё включено: первые 5 дней покрыты полностью', () => {
+  const { dated } = plan.buildNotificationPlan({ now: NOW, settings: ALL_ON, deps: planDeps });
+  for (let d = 1; d <= 4; d++) {
+    for (const id of [`ayat-${d}`, `hadith-${d}`, `prayer-isha-${d}`, `check-maghrib-${d}`]) {
+      assert.ok(dated.some((x) => x.id === id), `нет ${id}`);
+    }
+  }
+});
+
+test('mergeNotifSettings: старые сохранения получают новые поля', () => {
+  const m = plan.mergeNotifSettings({ ayat: { hour: 7 } });
+  assert.strictEqual(m.ayat.hour, 7);
+  assert.strictEqual(m.ayat.enabled, true);
+  assert.strictEqual(m.hadith.hour, 13);
+  assert.strictEqual(m.prayers.which.isha, true);
+});
+
+test('нажатие на уведомление ведёт на нужный экран', () => {
+  assert.deepStrictEqual(plan.routeForNotification({ type: 'hadith', hadithId: 3 }),
+    { route: 'HadithDetail', params: { hadithId: 3 } });
+  assert.strictEqual(plan.routeForNotification({ type: 'surah', surahId: 18 }).params.surahId, 18);
+  assert.strictEqual(plan.routeForNotification({ type: 'prayer-check' }).route, 'PrayerTimes');
+  assert.strictEqual(plan.routeForNotification(null), null);
 });
 
 // ===== data/cities (ручной выбор местоположения) =====
@@ -336,6 +485,19 @@ if (ungraded.length) {
   if (process.env.VERBOSE) ungraded.forEach((u) => console.log('     ·', u));
 }
 
-// ===== Итог =====
-console.log(`\n${passed} прошло, ${failed} упало`);
-process.exit(failed ? 1 : 0);
+// ===== Итог (сначала асинхронные тесты) =====
+(async () => {
+  if (asyncTests.length) console.log('\nасинхронные проверки');
+  for (const [name, fn] of asyncTests) {
+    try {
+      await fn();
+      passed++;
+      console.log('  ✓', name);
+    } catch (e) {
+      failed++;
+      console.log('  ✗', name, '—', e.message);
+    }
+  }
+  console.log(`\n${passed} прошло, ${failed} упало`);
+  process.exit(failed ? 1 : 0);
+})();

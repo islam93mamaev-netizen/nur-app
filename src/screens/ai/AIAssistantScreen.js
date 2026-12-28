@@ -57,7 +57,7 @@ export default function AIAssistantScreen({ navigation }) {
   const [messages, setMessages] = useState([
     {
       role: 'assistant',
-      text: 'Ассаламу алейкум! Я ваш AI-помощник (DeepSeek). Спросите о Коране, хадисах или арабских словах.',
+      text: 'Ассаляму аляйкум! Я ваш AI-помощник (DeepSeek). Спросите о Коране, хадисах или арабских словах.',
     },
   ]);
   const [input, setInput] = useState('');

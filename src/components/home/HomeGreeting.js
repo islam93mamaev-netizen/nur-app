@@ -12,7 +12,7 @@ export default function HomeGreeting({ name, streak, onSearch }) {
   return (
     <View style={styles.row}>
       <View style={{ flex: 1 }}>
-        <Text style={styles.greeting}>Ассаламу алейкум{name ? `, ${name}` : ''}</Text>
+        <Text style={styles.greeting}>Ассаляму аляйкум{name ? `, ${name}` : ''}</Text>
         <Text style={styles.sub}>Продолжайте свой путь сегодня</Text>
       </View>
       <TouchableOpacity

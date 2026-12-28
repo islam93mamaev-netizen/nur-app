@@ -4,6 +4,7 @@
 // https://github.com/batoulapps/adhan-js
 
 import { CalculationMethod, Coordinates, PrayerTimes, Madhab, HighLatitudeRule } from 'adhan';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export const METHODS = {
   MuslimWorldLeague: 'Muslim World League',
@@ -38,18 +39,61 @@ function getMethodFn(name) {
   }
 }
 
+// ── Ручные поправки времени (минуты, −30…+30) ────────────────────────────────
+// Подгонка под расписание местной мечети. Хранятся в модуле, поэтому применяются
+// ВЕЗДЕ, где считается время (экран намазов, главная, Рамадан, уведомления),
+// без передачи через каждый вызов. Загружаются при старте (loadPrayerOffsets в App.js).
+export const OFFSET_KEYS = ['fajr', 'sunrise', 'dhuhr', 'asr', 'maghrib', 'isha'];
+export const OFFSET_LIMIT = 30;
+const ZERO_OFFSETS = { fajr: 0, sunrise: 0, dhuhr: 0, asr: 0, maghrib: 0, isha: 0 };
+let prayerOffsets = { ...ZERO_OFFSETS };
+
+function sanitizeOffsets(o) {
+  const out = { ...ZERO_OFFSETS };
+  for (const k of OFFSET_KEYS) {
+    const n = Math.round(Number(o?.[k]) || 0);
+    out[k] = Math.max(-OFFSET_LIMIT, Math.min(OFFSET_LIMIT, n));
+  }
+  return out;
+}
+
+export function getPrayerOffsets() {
+  return { ...prayerOffsets };
+}
+
+export async function loadPrayerOffsets() {
+  try {
+    const raw = await AsyncStorage.getItem(PRAYER_STORAGE.OFFSETS);
+    prayerOffsets = sanitizeOffsets(raw ? JSON.parse(raw) : null);
+  } catch {
+    prayerOffsets = { ...ZERO_OFFSETS };
+  }
+  return getPrayerOffsets();
+}
+
+export async function setPrayerOffsets(next) {
+  prayerOffsets = sanitizeOffsets(next);
+  try {
+    await AsyncStorage.setItem(PRAYER_STORAGE.OFFSETS, JSON.stringify(prayerOffsets));
+  } catch { /* ignore */ }
+  return getPrayerOffsets();
+}
+
 // Возвращает объект с временами намазов на указанную дату.
+// offsets — поправки в минутах; по умолчанию сохранённые пользователем.
 export function getPrayerTimes({
   latitude,
   longitude,
   date = new Date(),
   method = 'MuslimWorldLeague',
   madhab = 'Shafi', // 'Shafi' | 'Hanafi'
+  offsets = prayerOffsets,
 }) {
   const coords = new Coordinates(latitude, longitude);
   const params = getMethodFn(method);
   params.madhab = madhab === 'Hanafi' ? Madhab.Hanafi : Madhab.Shafi;
   params.highLatitudeRule = HighLatitudeRule.MiddleOfTheNight;
+  params.adjustments = sanitizeOffsets(offsets);
 
   const times = new PrayerTimes(coords, date, params);
 
@@ -103,7 +147,36 @@ export const PRAYER_STORAGE = {
   MADHAB: '@nur_app/prayer_madhab_v1',   // 'Shafi' | 'Hanafi'
   // 'auto' — по GPS (по умолчанию), 'manual' — город выбран вручную
   LOCATION_MODE: '@nur_app/prayer_location_mode_v1',
+  // JSON: { fajr, sunrise, dhuhr, asr, maghrib, isha } — поправки в минутах
+  OFFSETS: '@nur_app/prayer_offsets_v1',
 };
+
+// Все настройки расчёта из хранилища одним вызовом (для уведомлений и т.п.).
+// Без сохранённых координат — Мекка.
+export async function loadPrayerContext() {
+  let saved = null;
+  let method = 'MuslimWorldLeague';
+  let madhab = 'Shafi';
+  try {
+    const [c, m, mz] = await Promise.all([
+      AsyncStorage.getItem(PRAYER_STORAGE.COORDS),
+      AsyncStorage.getItem(PRAYER_STORAGE.METHOD),
+      AsyncStorage.getItem(PRAYER_STORAGE.MADHAB),
+    ]);
+    try { saved = c ? JSON.parse(c) : null; } catch { /* ignore */ }
+    if (m && METHODS[m]) method = m;
+    if (mz === 'Shafi' || mz === 'Hanafi') madhab = mz;
+  } catch { /* ignore */ }
+  const ok = saved && Number.isFinite(saved.latitude) && Number.isFinite(saved.longitude);
+  return {
+    latitude: ok ? saved.latitude : MECCA_COORDS.latitude,
+    longitude: ok ? saved.longitude : MECCA_COORDS.longitude,
+    city: ok ? saved.city || '' : 'Мекка',
+    tz: ok ? saved.tz : undefined,
+    method,
+    madhab,
+  };
+}
 
 // Мекка — запасные координаты, когда геолокация недоступна.
 export const MECCA_COORDS = { latitude: 21.4225, longitude: 39.8262 };

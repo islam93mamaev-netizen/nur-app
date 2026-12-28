@@ -283,6 +283,16 @@ const ICONS = {
   chevronRight: [
     [Polyline, { points: '9 18 15 12 9 6' }],
   ],
+  chevronDown: [
+    [Polyline, { points: '6 9 12 15 18 9' }],
+  ],
+  chevronUp: [
+    [Polyline, { points: '18 15 12 9 6 15' }],
+  ],
+  bell: [
+    [Path, { d: 'M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9' }],
+    [Path, { d: 'M13.73 21a2 2 0 0 1-3.46 0' }],
+  ],
   search: [
     [Circle, { cx: 11, cy: 11, r: 8 }],
     [Line, { x1: 21, y1: 21, x2: 16.65, y2: 16.65 }],

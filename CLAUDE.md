@@ -17,7 +17,15 @@ Node 22.x LTS (на Node 26 ломается @expo/cli без патча).
 - `src/constants/theme.js` — дизайн-система: `lightColors`/`darkColors`, `spacing`, `radii`, `typography`, `shadows`, `fonts`, `brandPalette` (фиксированные цвета категорий для data-файлов)
 - `src/store/` — React Context-сторы: `progressStore` (XP, уроки, SRS-слова, стрик, закладки, сунны дня), `themeStore` (тема light/dark/system + fontScale), `settingsStore` (сервис хадисов, AI-ключ)
 - `src/navigation/` — `RootNavigator` (stack) + `TabNavigator` (5 табов)
-- `src/services/` — quranService (AlQuran Cloud API + кэш 7 дней), audioService, prayerService (библиотека adhan), notificationService, aiService, ttsService
+- `src/services/` — quranService (AlQuran Cloud API + кэш 7 дней), audioService, prayerService (библиотека adhan), aiService, ttsService
+- Уведомления: `notificationPlan.js` — чистая функция расписания (покрыта тестами), `notificationScheduler.js` — ставит в
+  expo-notifications (триггеры только с `type`: DATE/WEEKLY — формат SDK 54), лимит iOS 64 → расписание на ~5–7 дней,
+  `rescheduleAll()` при старте, возврате в приложение и смене настроек/города/метода/поправок. Все уведомления ставит
+  ТОЛЬКО планировщик (он делает cancelAll). Экран `screens/notifications/NotificationSettingsScreen` (маршрут
+  NotificationSettings). По умолчанию: аят 11:00, хадис 13:00 (= getDailyHadith на главной), «Аль-Кахф» пт 12:00,
+  намазы в момент наступления; «Не пропустили?» (за 30 мин до конца времени, для Иши нет) по умолчанию ВЫКЛ. Тап → экран (routeForNotification)
+- Поправки времени намазов (−30…+30 мин): хранятся в модуле prayerService (`loadPrayerOffsets` в App.js до первого
+  рендера), применяются в getPrayerTimes по умолчанию — везде, где считается время
 - `src/components/Icon.js` — единый набор векторных SVG-иконок (стиль Feather, на react-native-svg). Эмодзи в UI не использовать — только Icon
 
 ## Конвенции кода
@@ -130,6 +138,12 @@ Connect хранится на серверах Expo (env-переменные EX
    поднять `version` (1.0.1 → 1.0.2 …) → `npx -y eas-cli@latest build --platform ios --profile production --auto-submit`
    → проверка в TestFlight → в ASC новая версия, «Что нового», выбрать билд, отправить на проверку.
    Новая `version` = новый runtime: OTA-апдейты старой версии на неё не попадут, и наоборот.
+
+Android (без Google Play, с 1.0.1): APK через профиль `apk` в eas.json (канал production — OTA доходят и на Android).
+`npx -y eas-cli@latest build --platform android --profile apk` (на вопрос «запустить на эмуляторе» — нет).
+Раздача: GitHub Release с ассетом строго `nur.apk` (тег `android-<версия>`) — кнопка на сайте
+(index.html#download) ведёт на `releases/latest/download/nur.apk`. Ключ подписи (keystore) хранится в EAS —
+не терять, иначе новые APK не встанут поверх старых. Ссылки Expo на сборки живут ~13 дней.
 
 Грабли, на которые уже наступили:
 - peer-зависимости Expo-пакетов npm ставит «последней» версии (expo-audio → expo-asset@56 → чёрный экран на iOS).

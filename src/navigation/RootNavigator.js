@@ -1,6 +1,10 @@
-import React, { useMemo } from 'react';
-import { View, ActivityIndicator, StatusBar } from 'react-native';
-import { NavigationContainer, DefaultTheme, DarkTheme } from '@react-navigation/native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { View, ActivityIndicator, StatusBar, Platform } from 'react-native';
+import {
+  NavigationContainer, DefaultTheme, DarkTheme, createNavigationContainerRef,
+} from '@react-navigation/native';
+import * as Notifications from 'expo-notifications';
+import { routeForNotification } from '../services/notificationScheduler';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { useProgress } from '../store/progressStore';
 import { useTheme } from '../store/themeStore';
@@ -61,12 +65,57 @@ import MazhabDetailScreen from '../screens/mazhabs/MazhabDetailScreen';
 import MazhabTopicScreen from '../screens/mazhabs/MazhabTopicScreen';
 import PrayerLessonScreen from '../screens/practice/PrayerLessonScreen';
 import FastingScreen from '../screens/fasting/FastingScreen';
+import NotificationSettingsScreen from '../screens/notifications/NotificationSettingsScreen';
 
 const Stack = createNativeStackNavigator();
+
+export const navigationRef = createNavigationContainerRef();
 
 export default function RootNavigator() {
   const { loaded, state } = useProgress();
   const { colors, isDark } = useTheme();
+
+  // ── Переход по нажатию на уведомление ──────────────────────────────────────
+  // Цель запоминаем и открываем, когда навигация готова и онбординг пройден
+  // (уведомление могло запустить приложение «с нуля»).
+  const pendingRef = useRef(null);
+  const handledRef = useRef(new Set());
+  const [navReady, setNavReady] = useState(false);
+  const onboardingDone = !!state?.onboardingDone;
+
+  const flushPending = useCallback(() => {
+    const target = pendingRef.current;
+    if (!target || !navigationRef.isReady() || !onboardingDone) return;
+    pendingRef.current = null;
+    try { navigationRef.navigate(target.route, target.params); } catch { /* ignore */ }
+  }, [onboardingDone]);
+
+  const onNotificationResponse = useCallback((response) => {
+    const req = response?.notification?.request;
+    const key = `${req?.identifier}|${response?.notification?.date}`;
+    if (handledRef.current.has(key)) return;
+    handledRef.current.add(key);
+    const target = routeForNotification(req?.content?.data);
+    if (!target) return;
+    pendingRef.current = target;
+    flushPending();
+  }, [flushPending]);
+
+  useEffect(() => {
+    if (Platform.OS === 'web') return undefined;
+    const sub = Notifications.addNotificationResponseReceivedListener(onNotificationResponse);
+    Notifications.getLastNotificationResponseAsync()
+      .then((r) => {
+        if (!r) return;
+        onNotificationResponse(r);
+        // иначе при следующем запуске снова откроется этот же экран
+        Notifications.clearLastNotificationResponseAsync().catch(() => {});
+      })
+      .catch(() => {});
+    return () => sub.remove();
+  }, [onNotificationResponse]);
+
+  useEffect(() => { flushPending(); }, [navReady, flushPending]);
 
   const navTheme = useMemo(() => {
     const base = isDark ? DarkTheme : DefaultTheme;
@@ -92,7 +141,7 @@ export default function RootNavigator() {
   }
 
   return (
-    <NavigationContainer theme={navTheme}>
+    <NavigationContainer ref={navigationRef} theme={navTheme} onReady={() => setNavReady(true)}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={colors.background} />
       <Stack.Navigator screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background } }}>
         {!state.onboardingDone ? (
@@ -125,6 +174,7 @@ export default function RootNavigator() {
             <Stack.Screen name="Backup" component={BackupScreen} />
             <Stack.Screen name="Sunnah" component={SunnahScreen} />
             <Stack.Screen name="Sources" component={SourcesScreen} />
+            <Stack.Screen name="NotificationSettings" component={NotificationSettingsScreen} />
             <Stack.Screen name="FaqDetail" component={FaqDetailScreen} />
             <Stack.Screen name="Asma" component={AsmaScreen} />
             <Stack.Screen name="AsmaDetail" component={AsmaDetailScreen} />

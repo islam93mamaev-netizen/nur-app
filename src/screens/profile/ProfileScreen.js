@@ -302,7 +302,13 @@ export default function ProfileScreen({ navigation }) {
 
         <View style={{ marginTop: spacing.xl }}>
           <Button
+            title="Уведомления"
+            onPress={() => navigation.navigate('NotificationSettings')}
+          />
+          <View style={{ height: spacing.sm }} />
+          <Button
             title="Резервная копия прогресса"
+            variant="outline"
             onPress={() => navigation.navigate('Backup')}
           />
           <View style={{ height: spacing.sm }} />
